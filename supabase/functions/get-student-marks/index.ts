@@ -123,7 +123,6 @@ Deno.serve(async (req) => {
       .select("*")
       .eq("course_id", courseId)
       .eq("term_id", termId)
-      .eq("academic_year_id", academicYearId)
       .in("student_id", studentIds);
 
     if (marksError) {

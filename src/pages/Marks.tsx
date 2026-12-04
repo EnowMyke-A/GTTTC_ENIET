@@ -167,10 +167,10 @@ const Marks = () => {
   }, [userRole, user]);
 
   useEffect(() => {
-    if (selectedCourse && selectedTerm && selectedAcademicYear) {
+    if (selectedCourse && selectedTerm) {
       fetchStudentsForCourse();
     }
-  }, [selectedCourse, selectedTerm, selectedAcademicYear]);
+  }, [selectedCourse, selectedTerm]);
 
   useEffect(() => {
     if (selectedCourse) {
@@ -203,28 +203,26 @@ const Marks = () => {
         setSelectedAcademicYear(activeYear.id);
       }
 
-      // Only terms that belong to the selected academic year are valid choices;
-      // marks are always read and written for that year.
-      let termsData: Term[] = [];
-      if (activeYear) {
-        // The generated Supabase types predate terms.academic_year_id
-        const { data, error } = await (supabase.from("terms") as any)
-          .select("*")
-          .eq("academic_year_id", activeYear.id)
-          .order("is_active", { ascending: false });
+      // Get all terms (since some may not have academic_year_id properly set)
+      const { data: termsData, error: termsError } = await supabase
+        .from("terms")
+        .select("*")
+        .order("is_active", { ascending: false });
 
-        if (error) throw error;
-        termsData = (data || []) as Term[];
-      }
+      console.log("Terms data:", termsData);
+      console.log("Terms error:", termsError);
 
-      // Get the active term of the selected academic year
-      const activeTerm = termsData.find((t) => t.is_active) || termsData[0];
+      if (termsError) throw termsError;
+
+      // Get active term
+      const activeTerm = termsData?.find((t) => t.is_active) || termsData?.[0];
+      console.log("Active term:", activeTerm);
 
       if (activeTerm) {
         setSelectedTerm(activeTerm.id);
       }
 
-      setTerms(termsData);
+      setTerms(termsData || []);
 
       setAcademicYears(academicYearsData || []);
 

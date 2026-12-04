@@ -18,9 +18,9 @@ serve(async (req) => {
     const { studentId, termId, academicYearId, departmentId, levelId } = await req.json();
     console.log('Request parameters:', { studentId, termId, academicYearId, departmentId, levelId });
 
-    if (!studentId || !termId || !academicYearId) {
+    if (!studentId || !termId) {
       return new Response(
-        JSON.stringify({ error: 'Missing required parameters: studentId, termId, academicYearId' }),
+        JSON.stringify({ error: 'Missing required parameters: studentId, termId' }),
         { 
           status: 400, 
           headers: { ...corsHeaders, 'Content-Type': 'application/json' } 
@@ -33,19 +33,19 @@ serve(async (req) => {
       Deno.env.get('SUPABASE_ANON_KEY') ?? '',
     );
 
-    // Students are enrolled through class_students, so the class list must be
-    // restricted to the requested academic year (and level/department).
+    // Get all students in the same class/department/level
     let studentsQuery = supabaseClient
-      .from('class_students')
-      .select('student_id, students!inner(id, department_id)')
-      .eq('academic_year_id', academicYearId);
+      .from('students')
+      .select('id');
 
     if (departmentId) {
-      studentsQuery = studentsQuery.eq('students.department_id', departmentId);
+      studentsQuery = studentsQuery.eq('department_id', departmentId);
     }
 
     if (levelId) {
-      studentsQuery = studentsQuery.eq('level_id', levelId);
+      studentsQuery = studentsQuery
+        .select('id, class_students!inner(level_id)')
+        .eq('class_students.level_id', levelId);
     }
 
     const { data: classStudents, error: studentsError } = await studentsQuery;
@@ -55,14 +55,9 @@ serve(async (req) => {
       throw studentsError;
     }
 
-    // One entry per enrolled student, even if enrollment rows are duplicated
-    const enrolledStudents = [
-      ...new Set((classStudents || []).map((cs: any) => cs.student_id)),
-    ].map((studentId) => ({ student_id: studentId }));
+    console.log('Class students:', classStudents);
 
-    console.log('Class students:', enrolledStudents);
-
-    if (enrolledStudents.length === 0) {
+    if (!classStudents || classStudents.length === 0) {
       return new Response(
         JSON.stringify({ 
           position: 1,
@@ -77,7 +72,7 @@ serve(async (req) => {
     // Calculate averages for all students in the class
     const studentAverages = [];
 
-    for (const student of enrolledStudents) {
+    for (const student of classStudents) {
       // Get marks for this student
       const { data: marks, error: marksError } = await supabaseClient
         .from('marks')
@@ -86,7 +81,7 @@ serve(async (req) => {
           exam_score,
           courses!inner(coefficient)
         `)
-        .eq('student_id', student.student_id)
+        .eq('student_id', student.id)
         .eq('term_id', termId)
         .eq('academic_year_id', academicYearId);
 
@@ -115,7 +110,7 @@ serve(async (req) => {
       const average = (totalCoeff > 0 && hasMarks) ? totalScore / totalCoeff : 0;
       
       studentAverages.push({
-        studentId: student.student_id,
+        studentId: student.id,
         average: average
       });
     }

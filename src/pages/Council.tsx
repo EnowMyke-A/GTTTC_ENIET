@@ -148,11 +148,10 @@ const Council = () => {
     try {
       setFetchingStudents(true);
 
-      // Get the terms of the selected academic year only
+      // Get all active terms for the academic year
       const { data: termsData } = await supabase
         .from("terms")
         .select("id")
-        .eq("academic_year_id", selectedAcademicYear)
         .order("label");
 
       if (!termsData || termsData.length === 0) {
@@ -294,11 +293,10 @@ const Council = () => {
 
       if (thresholdError) throw thresholdError;
 
-      // Get the terms of the selected academic year only
+      // Get all terms
       const { data: termsData } = await supabase
         .from("terms")
         .select("id")
-        .eq("academic_year_id", selectedAcademicYear)
         .order("label");
 
       if (!termsData || termsData.length === 0) {
