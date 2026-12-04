@@ -148,21 +148,6 @@ const Council = () => {
     try {
       setFetchingStudents(true);
 
-      // Get all active terms for the academic year
-      const { data: termsData } = await supabase
-        .from("terms")
-        .select("id")
-        .order("label");
-
-      if (!termsData || termsData.length === 0) {
-        toast({
-          variant: "destructive",
-          title: "Error",
-          description: "No terms found for this academic year",
-        });
-        return;
-      }
-
       // Get class students with their promotion status
       const { data: classStudentsData, error: csError } = await supabase
         .from("class_students")
@@ -190,36 +175,30 @@ const Council = () => {
         return;
       }
 
-      // Get averages for all students across all terms
-      const studentIds = classStudentsData.map((cs: any) => cs.student_id);
-      const averagesPromises = studentIds.map(async (studentId: string) => {
-        const { data, error } = await supabase.functions.invoke(
-          "get-student-average",
-          {
-            body: {
-              studentId,
-              termId: termsData[termsData.length - 1].id, // Use last term
-              academicYearId: selectedAcademicYear,
-              calculateAnnual: true, // Get annual average
-            },
-          }
+      // Promotion is decided on the ANNUAL average. calculate-annual-averages
+      // averages every course across all terms of the academic year (coefficient
+      // weighted) instead of using a single term.
+      const { data: annualData, error: annualError } =
+        await supabase.functions.invoke("calculate-annual-averages", {
+          body: {
+            academic_year_id: selectedAcademicYear,
+            level_id: parseInt(selectedLevel),
+            // Read-only view: never overwrite the decisions stored in the DB.
+            persist: false,
+          },
+        });
+
+      if (annualError) throw annualError;
+      if (!annualData?.success) {
+        throw new Error(
+          annualData?.error || "Failed to calculate annual averages"
         );
+      }
 
-        if (error) {
-          console.error(`Error getting average for ${studentId}:`, error);
-          return { studentId, average: 0 };
-        }
-
-        return {
-          studentId,
-          average: data?.average || 0,
-        };
-      });
-
-      const averagesResults = await Promise.all(averagesPromises);
-      const averagesMap = new Map(
-        averagesResults.map((r) => [r.studentId, r.average])
-      );
+      const averagesMap = new Map<string, number>();
+      for (const s of annualData.students || []) {
+        averagesMap.set(s.student_id, Number(s.annual_average) || 0);
+      }
 
       // Get threshold from academic year for auto-promotion
       const yearRecord = academicYears.find(
@@ -293,22 +272,6 @@ const Council = () => {
 
       if (thresholdError) throw thresholdError;
 
-      // Get all terms
-      const { data: termsData } = await supabase
-        .from("terms")
-        .select("id")
-        .order("label");
-
-      if (!termsData || termsData.length === 0) {
-        toast({
-          variant: "destructive",
-          title: "Error",
-          description: "No terms found",
-        });
-        setProcessing(false);
-        return;
-      }
-
       // Fetch ALL class_students for the entire academic year
       const { data: allClassStudents, error: csError } = await supabase
         .from("class_students")
@@ -326,35 +289,27 @@ const Council = () => {
         return;
       }
 
-      // Compute annual averages for all students
-      const studentIds = [
-        ...new Set(allClassStudents.map((cs: any) => cs.student_id)),
-      ];
-      const averagesPromises = studentIds.map(async (studentId: string) => {
-        const { data, error } = await supabase.functions.invoke(
-          "get-student-average",
-          {
-            body: {
-              studentId,
-              termId: termsData[termsData.length - 1].id,
-              academicYearId: selectedAcademicYear,
-              calculateAnnual: true,
-            },
-          }
+      // Compute annual averages (all terms of the year, coefficient weighted)
+      const { data: annualData, error: annualError } =
+        await supabase.functions.invoke("calculate-annual-averages", {
+          body: {
+            academic_year_id: selectedAcademicYear,
+            // Council persists the decisions itself below, with the edited threshold.
+            persist: false,
+          },
+        });
+
+      if (annualError) throw annualError;
+      if (!annualData?.success) {
+        throw new Error(
+          annualData?.error || "Failed to calculate annual averages"
         );
+      }
 
-        if (error) {
-          console.error(`Error getting average for ${studentId}:`, error);
-          return { studentId, average: 0 };
-        }
-
-        return { studentId, average: data?.average || 0 };
-      });
-
-      const averagesResults = await Promise.all(averagesPromises);
-      const averagesMap = new Map(
-        averagesResults.map((r) => [r.studentId, r.average])
-      );
+      const averagesMap = new Map<string, number>();
+      for (const s of annualData.students || []) {
+        averagesMap.set(s.student_id, Number(s.annual_average) || 0);
+      }
 
       // Apply threshold to ALL students
       const updates: { id: string; promotion_status: string; promoted: boolean }[] = [];
@@ -652,7 +607,7 @@ const Council = () => {
                 <p className="text-xs text-muted-foreground/85 mt-1">
                   {stats.modified > 0
                     ? "Manual changes detected. Click 'Save Changes' to save, or 'Apply & Save' to reset with threshold."
-                    : `Students with average ≥ ${threshold} are auto-promoted. Click 'Apply & Save' to persist decisions.`}
+                    : `Students with annual average ≥ ${threshold} are auto-promoted. Click 'Apply & Save' to persist decisions.`}
                 </p>
               </div>
             </div>
@@ -758,7 +713,7 @@ const Council = () => {
                     <TableHead className="font-medium">Matricule</TableHead>
                     <TableHead className="font-medium">Student Name</TableHead>
                     <TableHead className="font-medium text-center">
-                      Average
+                      Annual Average
                     </TableHead>
                     <TableHead className="font-medium text-center">
                       Status
