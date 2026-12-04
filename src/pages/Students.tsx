@@ -172,27 +172,27 @@ const Students = () => {
   };
 
   useEffect(() => {
-    fetchData();
+    fetchInitialData();
   }, []);
 
-  const fetchData = async () => {
+  // The student list always belongs to one academic year: the year selected in
+  // the filter, otherwise the currently active academic year.
+  useEffect(() => {
+    if (filterAcademicYear) {
+      fetchClassStudents(filterAcademicYear);
+    } else {
+      setClassStudents([]);
+    }
+  }, [filterAcademicYear]);
+
+  const fetchInitialData = async () => {
     try {
       const [
-        classStudentsResponse,
         levelsResponse,
         academicYearsResponse,
         departmentsResponse,
         activeAcademicYearResponse,
       ] = await Promise.all([
-        supabase
-          .from("class_students")
-          .select(
-            `
-            id, student_id, academic_year_id, promoted, level_id,
-            students!inner (id, name, matricule, gender, dob, pob, photo_url, department_id, created_at)
-          `
-          )
-          .order("created_at"),
         supabase.from("levels").select("id, name").order("name"),
         supabase
           .from("academic_years")
@@ -206,22 +206,23 @@ const Students = () => {
           .maybeSingle(),
       ]);
 
-      if (classStudentsResponse.error) throw classStudentsResponse.error;
       if (levelsResponse.error) throw levelsResponse.error;
       if (academicYearsResponse.error) throw academicYearsResponse.error;
       if (departmentsResponse.error) throw departmentsResponse.error;
       if (activeAcademicYearResponse.error) throw activeAcademicYearResponse.error;
 
-      setClassStudents(classStudentsResponse.data || []);
       setLevels(levelsResponse.data || []);
       setAcademicYears(academicYearsResponse.data || []);
       setDepartments(departmentsResponse.data || []);
       setActiveAcademicYear(activeAcademicYearResponse.data);
-      
-      // Set default academic year filter to active academic year
-      if (activeAcademicYearResponse.data) {
-        setFilterAcademicYear(activeAcademicYearResponse.data.id);
-      }
+
+      // Default to the active academic year; the most recent year is used only
+      // when the database has no active year at all.
+      setFilterAcademicYear(
+        activeAcademicYearResponse.data?.id ||
+          academicYearsResponse.data?.[0]?.id ||
+          ""
+      );
     } catch (error: any) {
       toast({
         variant: "destructive",
@@ -232,6 +233,33 @@ const Students = () => {
       setTimeout(() => {
         setLoading(false);
       }, 500);
+    }
+  };
+
+  const fetchClassStudents = async (yearId: string) => {
+    try {
+      setClassStudents([]);
+
+      const { data, error } = await supabase
+        .from("class_students")
+        .select(
+          `
+          id, student_id, academic_year_id, promoted, level_id,
+          students!inner (id, name, matricule, gender, dob, pob, photo_url, department_id, created_at)
+        `
+        )
+        .eq("academic_year_id", yearId)
+        .order("created_at");
+
+      if (error) throw error;
+
+      setClassStudents(data || []);
+    } catch (error: any) {
+      toast({
+        variant: "destructive",
+        title: "Error",
+        description: error.message,
+      });
     }
   };
 
@@ -249,11 +277,17 @@ const Students = () => {
       return;
     }
 
-    if (!activeAcademicYear) {
+    // New students are enrolled into the academic year shown on the page; the
+    // active year is used only when no year is selected.
+    const targetAcademicYearId =
+      filterAcademicYear || activeAcademicYear?.id || "";
+
+    if (!editingStudent && !targetAcademicYearId) {
       toast({
         variant: "destructive",
         title: "Error",
-        description: "No active academic year found. Please set an active academic year first.",
+        description:
+          "No academic year found. Please select or activate an academic year first.",
       });
       setSubmitting(false);
       return;
@@ -298,12 +332,12 @@ const Students = () => {
           .eq("id", editingStudent.student_id);
         if (studentError) throw studentError;
 
-        // Update class assignment
+        // Update the class assignment of this enrollment only; the academic
+        // year of the record must not change.
         const { error: classError } = await supabase
           .from("class_students")
           .update({
             level_id: parseInt(formData.level_id),
-            academic_year_id: activeAcademicYear.id,
           })
           .eq("id", editingStudent.id);
         if (classError) throw classError;
@@ -338,7 +372,7 @@ const Students = () => {
             {
               student_id: studentData.id,
               level_id: parseInt(formData.level_id),
-              academic_year_id: activeAcademicYear.id,
+              academic_year_id: targetAcademicYearId,
             },
           ]);
         if (classError) throw classError;
@@ -362,7 +396,7 @@ const Students = () => {
       });
       setPhotoPreview(null);
       setEditingStudent(null);
-      fetchData();
+      fetchClassStudents(filterAcademicYear);
     } catch (error: any) {
       toast({
         variant: "destructive",
@@ -418,7 +452,7 @@ const Students = () => {
         description: "Student deleted permanently",
       });
 
-      fetchData();
+      fetchClassStudents(filterAcademicYear);
     } catch (error: any) {
       toast({
         variant: "destructive",
@@ -891,7 +925,6 @@ const Students = () => {
                 <SelectValue placeholder="Academic Year" />
               </SelectTrigger>
               <SelectContent>
-                <SelectItem value="all">All Years</SelectItem>
                 {academicYears.map((year) => (
                   <SelectItem key={year.id} value={year.id}>
                     {toTitleCase(year.label)}{activeAcademicYear?.id === year.id ? " (current)" : ""}

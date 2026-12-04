@@ -175,6 +175,37 @@ const ReportCards = () => {
     }
   }, [userRole]);
 
+  // Terms belong to an academic year, so the term list always follows the
+  // selected (or active) academic year.
+  useEffect(() => {
+    if (!selectedAcademicYear) {
+      setTerms([]);
+      return;
+    }
+
+    const fetchTermsForYear = async () => {
+      // The generated Supabase types predate terms.academic_year_id
+      const { data, error } = await (supabase.from("terms") as any)
+        .select("id, label, is_active")
+        .eq("academic_year_id", selectedAcademicYear)
+        .order("label");
+
+      if (error) {
+        console.error("Error fetching terms:", error);
+        return;
+      }
+
+      setTerms(data || []);
+      setSelectedTerm((current) =>
+        data?.some((term) => term.id === current)
+          ? current
+          : (data?.find((term) => term.is_active) || data?.[0])?.id || ""
+      );
+    };
+
+    fetchTermsForYear();
+  }, [selectedAcademicYear]);
+
   useEffect(() => {
     if (selectedAcademicYear && selectedTerm && selectedDepartment && selectedLevel) {
       setFetchingStudents(true);
@@ -243,21 +274,6 @@ const ReportCards = () => {
       const activeYear = yearsData?.find((year) => year.is_active);
       if (activeYear) {
         setSelectedAcademicYear(activeYear.id);
-      }
-
-      // Get terms
-      const { data: termsData, error: termError } = await supabase
-        .from("terms")
-        .select("id, label, is_active")
-        .order("label");
-      if (termError) throw termError;
-
-      setTerms(termsData || []);
-
-      // Set active term as default
-      const activeTerm = termsData?.find((term) => term.is_active);
-      if (activeTerm) {
-        setSelectedTerm(activeTerm.id);
       }
 
       // Get departments

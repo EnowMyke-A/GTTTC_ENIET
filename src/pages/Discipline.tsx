@@ -154,44 +154,66 @@ const Discipline = () => {
     }
   }, [students, selectedAcademicYear, selectedTerm, selectedLevel]);
 
+  // Terms are scoped to the selected academic year so a discipline record can
+  // never be created against a term that belongs to another year.
+  useEffect(() => {
+    if (!selectedAcademicYear) {
+      setTerms([]);
+      setSelectedTerm("");
+      return;
+    }
+
+    const fetchTermsForYear = async () => {
+      // The generated Supabase types predate terms.academic_year_id
+      const { data, error } = await (supabase.from("terms") as any)
+        .select("id, label, is_active")
+        .eq("academic_year_id", selectedAcademicYear)
+        .order("start_date");
+
+      if (error) {
+        toast({
+          variant: "destructive",
+          title: "Error fetching terms",
+          description: error.message,
+        });
+        return;
+      }
+
+      setTerms(data || []);
+
+      const activeTerm = data?.find((term) => term.is_active) || data?.[0];
+      setSelectedTerm(activeTerm?.id || "");
+    };
+
+    fetchTermsForYear();
+  }, [selectedAcademicYear]);
+
   const fetchInitialData = async () => {
     try {
-      const [
-        academicYearsResponse,
-        termsResponse,
-        levelsResponse,
-        departmentsResponse,
-      ] = await Promise.all([
-        supabase
-          .from("academic_years")
-          .select("id, label, is_active")
-          .order("start_date", { ascending: false }),
-        supabase
-          .from("terms")
-          .select("id, label, is_active")
-          .order("start_date"),
-        supabase.from("levels").select("id, name").order("name"),
-        supabase.from("departments").select("id, name").order("name"),
-      ]);
+      const [academicYearsResponse, levelsResponse, departmentsResponse] =
+        await Promise.all([
+          supabase
+            .from("academic_years")
+            .select("id, label, is_active")
+            .order("start_date", { ascending: false }),
+          supabase.from("levels").select("id, name").order("name"),
+          supabase.from("departments").select("id, name").order("name"),
+        ]);
 
       if (academicYearsResponse.error) throw academicYearsResponse.error;
-      if (termsResponse.error) throw termsResponse.error;
       if (levelsResponse.error) throw levelsResponse.error;
       if (departmentsResponse.error) throw departmentsResponse.error;
 
       setAcademicYears(academicYearsResponse.data || []);
-      setTerms(termsResponse.data || []);
       setLevels(levelsResponse.data || []);
       setDepartments(departmentsResponse.data || []);
 
-      // Set default values
+      // Default to the currently active academic year
       const activeAcademicYear = academicYearsResponse.data?.find(
         (year) => year.is_active
       );
-      const activeTerm = termsResponse.data?.find((term) => term.is_active);
 
       if (activeAcademicYear) setSelectedAcademicYear(activeAcademicYear.id);
-      if (activeTerm) setSelectedTerm(activeTerm.id);
     } catch (error: any) {
       toast({
         variant: "destructive",

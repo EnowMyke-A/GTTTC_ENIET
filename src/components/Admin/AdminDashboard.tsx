@@ -112,14 +112,28 @@ const AdminDashboard = () => {
   useEffect(() => {
     const fetchStats = async () => {
       try {
+        // Total students = students enrolled in the active academic year
+        const activeYearResponse = await supabase
+          .from("academic_years")
+          .select("id")
+          .eq("is_active", true)
+          .maybeSingle();
+
+        let studentsCount = 0;
+        if (activeYearResponse.data?.id) {
+          const { count } = await supabase
+            .from("class_students")
+            .select("id", { count: "exact", head: true })
+            .eq("academic_year_id", activeYearResponse.data.id);
+          studentsCount = count || 0;
+        }
+
         const [
-          studentsResponse,
           lecturersResponse,
           coursesResponse,
           departmentsResponse,
           academicYearsResponse,
         ] = await Promise.all([
-          supabase.from("students").select("id", { count: "exact", head: true }),
           supabase.from("lecturers").select("id", { count: "exact", head: true }),
           supabase.from("courses").select("id", { count: "exact", head: true }),
           supabase.from("departments").select("id", { count: "exact", head: true }),
@@ -131,7 +145,7 @@ const AdminDashboard = () => {
         const calculatedClasses = departmentCount * 3 * academicYearCount;
 
         setStats({
-          students: studentsResponse.count || 0,
+          students: studentsCount,
           lecturers: lecturersResponse.count || 0,
           courses: coursesResponse.count || 0,
           departments: departmentCount,

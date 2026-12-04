@@ -22,13 +22,30 @@ Deno.serve(async (req) => {
     // 1. FETCH ACADEMIC YEAR & TERMS
     const { data: academicYear } = await supabase.from('academic_years').select('*').eq('id', academicYearId).single();
     
+    // Terms are scoped to the academic year: labels alone repeat across years.
     let termIds = [];
-    if (termLabel === 'annual') {
-      const { data: terms } = await supabase.from('terms').select('id').or(`label.eq.First,label.eq.Second,label.eq.Third`);
-      termIds = terms.map(t => t.id);
+    if (termLabel.toLowerCase() === 'annual') {
+      const { data: terms } = await supabase
+        .from('terms')
+        .select('id')
+        .eq('academic_year_id', academicYearId)
+        .in('label', ['First', 'Second', 'Third']);
+      termIds = (terms || []).map(t => t.id);
     } else {
-      const { data: term } = await supabase.from('terms').select('id').eq('label', termLabel).single();
-      termIds = [term.id];
+      const { data: term } = await supabase
+        .from('terms')
+        .select('id')
+        .eq('academic_year_id', academicYearId)
+        .eq('label', termLabel)
+        .maybeSingle();
+      if (term) termIds = [term.id];
+    }
+
+    if (termIds.length === 0) {
+      return new Response(
+        JSON.stringify({ error: 'No terms found for this academic year' }),
+        { status: 400, headers: corsHeaders }
+      );
     }
 
     // 2. FETCH ENROLLMENT
