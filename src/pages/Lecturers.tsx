@@ -1,4 +1,4 @@
-import { useState, useEffect } from "react";
+import { useMemo, useState, useEffect } from "react";
 import LottieAnimation from "@/components/ui/lottie-animation";
 import animationData from "@/components/animations/empty box3.json";
 import { supabase } from "@/integrations/supabase/client";
@@ -64,6 +64,8 @@ import {
   Clock,
   UserCheck,
   Mail,
+  Search,
+  ArrowUpDown,
   ChevronLeft,
   ChevronRight,
 } from "lucide-react";
@@ -119,12 +121,109 @@ interface Level {
   name: string;
 }
 
+// Forgiving search helpers: ignore case, accents, punctuation and small typos
+const normalizeSearchText = (value: string) =>
+  value
+    .normalize("NFD")
+    .replace(/[\u0300-\u036f]/g, "")
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, " ")
+    .trim();
+
+const isSubsequence = (needle: string, haystack: string) => {
+  let index = 0;
+  for (const char of haystack) {
+    if (char === needle[index]) index += 1;
+    if (index === needle.length) return true;
+  }
+  return needle.length === 0;
+};
+
+// Levenshtein distance that stops early once the limit is exceeded
+const editDistance = (a: string, b: string, limit: number) => {
+  if (Math.abs(a.length - b.length) > limit) return limit + 1;
+  let previous = Array.from({ length: b.length + 1 }, (_, i) => i);
+  for (let i = 1; i <= a.length; i += 1) {
+    const current = [i];
+    let rowMin = i;
+    for (let j = 1; j <= b.length; j += 1) {
+      const cost = a[i - 1] === b[j - 1] ? 0 : 1;
+      current[j] = Math.min(
+        previous[j] + 1,
+        current[j - 1] + 1,
+        previous[j - 1] + cost
+      );
+      rowMin = Math.min(rowMin, current[j]);
+    }
+    if (rowMin > limit) return limit + 1;
+    previous = current;
+  }
+  return previous[b.length];
+};
+
+// Every word typed must loosely match at least one word of the given fields
+// Returns 0 when there is no match, and a higher score the closer the match
+const searchScore = (
+  fields: (string | null | undefined)[],
+  query: string
+) => {
+  const tokens = normalizeSearchText(query).split(" ").filter(Boolean);
+  if (!tokens.length) return 1;
+
+  const normalizedFields = fields
+    .filter((field): field is string => !!field)
+    .map((field) => normalizeSearchText(field))
+    .filter(Boolean);
+  const words = normalizedFields.flatMap((field) => field.split(" ")).filter(Boolean);
+  if (!words.length) return 0;
+  const joined = words.join(" ");
+
+  let total = 0;
+  for (const token of tokens) {
+    const tokenScore = scoreToken(token, words, joined, normalizedFields);
+    if (tokenScore <= 0) return 0;
+    total += tokenScore;
+  }
+  return total;
+};
+
+const scoreToken = (
+  token: string,
+  words: string[],
+  joined: string,
+  normalizedFields: string[]
+) => {
+  if (normalizedFields.some((field) => field === token)) return 1000;
+  if (words.some((word) => word === token)) return 600;
+  if (words.some((word) => word.startsWith(token))) return 400;
+  if (joined.includes(token)) return 300;
+  if (words.some((word) => word.includes(token))) return 250;
+  if (words.some((word) => word.length >= 2 && token.includes(word))) return 120;
+  if (token.length >= 3 && words.some((word) => isSubsequence(token, word)))
+    return 30;
+
+  if (token.length >= 4) {
+    const tolerance = 2;
+    let best = 0;
+    for (const word of words) {
+      const distance = Math.min(
+        editDistance(token, word, tolerance),
+        editDistance(token, word.slice(0, token.length), tolerance)
+      );
+      if (distance === 1) best = Math.max(best, 120);
+      else if (distance === 2) best = Math.max(best, 70);
+    }
+    return best;
+  }
+
+  return 0;
+};
+
 const Lecturers = () => {
   const [refreshKey, setRefreshKey] = useState(0);
   const [lecturers, setLecturers] = useState<Lecturer[]>([]);
   const [courses, setCourses] = useState<Course[]>([]);
-  const [courseDeptFilter, setCourseDeptFilter] = useState<string>("");
-  const [courseLevelFilter, setCourseLevelFilter] = useState<string>("");
+  const [courseSearch, setCourseSearch] = useState<string>("");
   const [departments, setDepartments] = useState<Department[]>([]);
   const [levels, setLevels] = useState<Level[]>([]);
   const [loading, setLoading] = useState(true);
@@ -145,7 +244,14 @@ const Lecturers = () => {
   const [lecturerCourseAssignments, setLecturerCourseAssignments] = useState<
     { course_id: string; lecturer_id: string }[]
   >([]);
+  const [initialFormData, setInitialFormData] = useState<
+    typeof formData | null
+  >(null);
   const { toast } = useToast();
+
+  // Search and sort states
+  const [searchTerm, setSearchTerm] = useState("");
+  const [sortOrder, setSortOrder] = useState<"asc" | "desc">("asc");
 
   // Pagination states
   const [currentPage, setCurrentPage] = useState(1);
@@ -362,14 +468,16 @@ const Lecturers = () => {
     const assignedCourseIds = lecturerCourses
       ? lecturerCourses.map((lc: any) => lc.course_id)
       : [];
-    setFormData({
+    const loadedFormData = {
       full_name: lecturer.full_name,
       phone: lecturer.phone || "",
       course_ids: assignedCourseIds,
       class_master: lecturer.class_master,
       department_id: lecturer.department_id || "",
       level_id: lecturer.level_id?.toString() || "",
-    });
+    };
+    setFormData(loadedFormData);
+    setInitialFormData(loadedFormData);
     setDialogOpen(true);
   };
 
@@ -383,34 +491,59 @@ const Lecturers = () => {
       department_id: "",
       level_id: "",
     });
+    setInitialFormData(null);
     setDialogOpen(true);
   };
 
-  const getAvailableCourses = () => {
-    // Only show courses that are unassigned or assigned to this lecturer
-    const currentLecturerId = editingLecturer?.id;
-    const assignedMap = new Map<string, string>();
-    lecturerCourseAssignments.forEach((a) =>
-      assignedMap.set(a.course_id, a.lecturer_id)
-    );
-    let filtered = courses.filter((course: any) => {
-      const assignedTo = assignedMap.get(course.id);
-      return !assignedTo || assignedTo === currentLecturerId;
-    });
-    if (courseDeptFilter && courseDeptFilter !== "all") {
-      filtered = filtered.filter((c: any) =>
-        Array.isArray(c.departments)
-          ? c.departments.some((d: any) => d.id === courseDeptFilter)
-          : false
-      );
-    }
+  // Whether this lecturer currently has any course assigned
+  const hasExistingAssignments = editingLecturer
+    ? lecturerCourseAssignments.some(
+        (a) => a.lecturer_id === editingLecturer.id
+      )
+    : false;
 
-    if (courseLevelFilter && courseLevelFilter !== "all") {
-      filtered = filtered.filter(
-        (c: any) => c.level_id?.toString() === courseLevelFilter
-      );
-    }
-    return filtered;
+  // Enable the submit button only once the form differs from the loaded values
+  const hasChanges = useMemo(() => {
+    if (!editingLecturer || !initialFormData) return false;
+    const normalize = (ids: string[]) => [...ids].sort().join(",");
+    return (
+      normalize(formData.course_ids ?? []) !==
+        normalize(initialFormData.course_ids ?? []) ||
+      formData.class_master !== initialFormData.class_master ||
+      formData.department_id !== initialFormData.department_id ||
+      formData.level_id !== initialFormData.level_id
+    );
+  }, [formData, initialFormData, editingLecturer]);
+
+  // All courses are listed; matching ones are ordered best match first
+  const displayedCourses = useMemo(() => {
+    const query = courseSearch.trim();
+    if (!query) return courses;
+
+    return courses
+      .map((course: any) => ({
+        course,
+        score: searchScore(
+          [
+            course.name,
+            course.levels?.name ? `level ${course.levels.name}` : null,
+          ],
+          query
+        ),
+      }))
+      .filter((entry) => entry.score > 0)
+      .sort((a, b) => b.score - a.score)
+      .map((entry) => entry.course);
+  }, [courses, courseSearch]);
+
+  // Other lecturers already assigned to a course (a course can have several)
+  const getCourseLecturers = (courseId: string) => {
+    return lecturerCourseAssignments
+      .filter(
+        (a) => a.course_id === courseId && a.lecturer_id !== editingLecturer?.id
+      )
+      .map((a) => lecturers.find((l) => l.id === a.lecturer_id))
+      .filter((l): l is Lecturer => !!l);
   };
 
   const getClassName = (
@@ -438,11 +571,52 @@ const Lecturers = () => {
     );
   };
 
+  // Filtered and sorted data
+  const filteredAndSortedLecturers = useMemo(() => {
+    const query = searchTerm.trim();
+    let filtered = lecturers;
+
+    const scoreOf = (lecturer: Lecturer) =>
+      searchScore(
+        [
+          lecturer.full_name,
+          lecturer.email,
+          lecturer.phone,
+          getClassName(lecturer.department_id, lecturer.level_id),
+        ],
+        query
+      );
+
+    const byName = (a: Lecturer, b: Lecturer) => {
+      const comparison = (a.full_name || "").localeCompare(
+        b.full_name || "",
+        undefined,
+        { sensitivity: "base" }
+      );
+      return sortOrder === "asc" ? comparison : -comparison;
+    };
+
+    if (query) {
+      return filtered
+        .map((lecturer) => ({ lecturer, score: scoreOf(lecturer) }))
+        .filter((entry) => entry.score > 0)
+        .sort((a, b) => b.score - a.score || byName(a.lecturer, b.lecturer))
+        .map((entry) => entry.lecturer);
+    }
+
+    return [...filtered].sort(byName);
+  }, [lecturers, searchTerm, sortOrder, departments, levels]);
+
   // Calculate pagination
-  const totalPages = Math.ceil(lecturers.length / itemsPerPage);
+  const totalPages = Math.ceil(
+    filteredAndSortedLecturers.length / itemsPerPage
+  );
   const startIndex = (currentPage - 1) * itemsPerPage;
   const endIndex = startIndex + itemsPerPage;
-  const paginatedLecturers = lecturers.slice(startIndex, endIndex);
+  const paginatedLecturers = filteredAndSortedLecturers.slice(
+    startIndex,
+    endIndex
+  );
 
   const handlePageChange = (page: number) => {
     setCurrentPage(page);
@@ -533,42 +707,24 @@ const Lecturers = () => {
 
               <div className="space-y-2">
                 <Label className="text-sm font-medium">Courses</Label>
-                <div className="flex gap-2 mb-4">
-                  <Select
-                    value={courseDeptFilter}
-                    onValueChange={setCourseDeptFilter}
-                  >
-                    <SelectTrigger className="w-[150px] text-xs">
-                      <SelectValue placeholder="All Departments" />
-                    </SelectTrigger>
-                    <SelectContent>
-                      <SelectItem value="all">All Departments</SelectItem>
-                      {departments.map((dept) => (
-                        <SelectItem key={dept.id} value={dept.id}>
-                          {dept.abbreviation || dept.name} Depatment
-                        </SelectItem>
-                      ))}
-                    </SelectContent>
-                  </Select>
-                  <Select
-                    value={courseLevelFilter}
-                    onValueChange={setCourseLevelFilter}
-                  >
-                    <SelectTrigger className="w-[120px] text-xs">
-                      <SelectValue placeholder="All Levels" />
-                    </SelectTrigger>
-                    <SelectContent>
-                      <SelectItem value="all">All Levels</SelectItem>
-                      {levels.map((level) => (
-                        <SelectItem key={level.id} value={level.id.toString()}>
-                          Level {level.name}
-                        </SelectItem>
-                      ))}
-                    </SelectContent>
-                  </Select>
+                <div className="relative mb-3">
+                  <Search className="absolute left-3 top-1/2 transform -translate-y-1/2 text-muted-foreground/70 h-4 w-4" />
+                  <Input
+                    placeholder="Search courses..."
+                    value={courseSearch}
+                    onChange={(e) => setCourseSearch(e.target.value)}
+                    className="pl-10 search-input text-xs"
+                  />
                 </div>
                 <div className="grid grid-cols-1 gap-3 mt-4 mb-5 max-h-[180px] overflow-y-auto border rounded-md p-2 bg-background">
-                  {getAvailableCourses().map((course) => (
+                  {displayedCourses.length === 0 && (
+                    <p className="text-xs text-muted-foreground/70 py-2 text-center">
+                      No courses found.
+                    </p>
+                  )}
+                  {displayedCourses.map((course) => {
+                    const assignedLecturers = getCourseLecturers(course.id);
+                    return (
                     <div
                       key={course.id}
                       className="flex items-center space-x-2"
@@ -599,8 +755,19 @@ const Lecturers = () => {
                         {`L${course.levels?.name}` ||
                           `Level ${course.level_id}`}
                       </Label>
+                      {assignedLecturers.length > 0 && (
+                        <Badge
+                          variant="secondary"
+                          className="bg-muted text-muted-foreground/80 text-[10px] ml-auto"
+                        >
+                          {assignedLecturers
+                            .map((l) => toTitleCase(l.full_name))
+                            .join(", ")}
+                        </Badge>
+                      )}
                     </div>
-                  ))}
+                    );
+                  })}
                 </div>
               </div>
 
@@ -708,21 +875,57 @@ const Lecturers = () => {
               <Button
                 type="submit"
                 className="w-full text-sm modal-button"
-                disabled={submitting}
+                disabled={submitting || !hasChanges}
               >
                 {submitting ? (
                   <>
                     <Loader2 className="h-4 w-4 mr-2 animate-spin" />
-                    Updating...
+                    {hasExistingAssignments ? "Updating..." : "Verifying..."}
                   </>
-                ) : (
+                ) : hasExistingAssignments ? (
                   "Apply Updates"
+                ) : (
+                  "Verify"
                 )}
               </Button>
             </form>
           </DialogContent>
         </Dialog>
       </div>
+
+      {/* Search and Sort */}
+      {lecturers.length > 0 && (
+        <div className="bg-card rounded-lg p-4 mt-6 text-muted-foreground/85 border">
+          <div className="flex flex-col md:flex-row gap-4 items-center">
+            <div className="relative flex-1 w-full">
+              <Search className="absolute left-3 top-1/2 transform -translate-y-1/2 text-muted-foreground/70 h-4 w-4" />
+              <Input
+                placeholder="Search lecturers..."
+                value={searchTerm}
+                onChange={(e) => {
+                  setSearchTerm(e.target.value);
+                  setCurrentPage(1);
+                }}
+                className="pl-10 search-input"
+              />
+            </div>
+
+            <div className="flex flex-wrap gap-2 text-muted-foreground/85">
+              <Button
+                variant="outline"
+                onClick={() => {
+                  setSortOrder(sortOrder === "asc" ? "desc" : "asc");
+                  setCurrentPage(1);
+                }}
+                className="flex items-center gap-2 border-0 bg-muted hover:bg-accent/30"
+              >
+                <ArrowUpDown className="h-4 w-4" />
+                {sortOrder === "asc" ? "A-Z" : "Z-A"}
+              </Button>
+            </div>
+          </div>
+        </div>
+      )}
 
       {lecturers.length === 0 ? (
         <Card className="shadow-[0] border-0">
@@ -750,6 +953,12 @@ const Lecturers = () => {
         </Card>
       ) : (
         <>
+          {filteredAndSortedLecturers.length === 0 && (
+            <div className="text-center py-16 text-sm text-muted-foreground/80">
+              No lecturers found matching your search.
+            </div>
+          )}
+
           <div className="grid gap-4 md:grid-cols-2 lg:grid-cols-3 mt-6">
             {paginatedLecturers.map((lecturer) => (
               <Card key={lecturer.id} className="shadow-[0] flex flex-col">
