@@ -561,72 +561,61 @@ const ReportCards = () => {
     if (!selectedTerm || students.length === 0 || !selectedAcademicYear) return;
 
     try {
+      const studentIds = students.map((student) => student.id);
+
+      // Fetch marks for this class (same year and term) in one query.
+      const { data: marksRows, error: marksError } = await supabase
+        .from("marks")
+        .select(
+          `
+          student_id,
+          ca_score,
+          exam_score,
+          courses!inner(coefficient)
+        `
+        )
+        .in("student_id", studentIds)
+        .eq("term_id", selectedTerm)
+        .eq("academic_year_id", selectedAcademicYear);
+
+      if (marksError) throw marksError;
+
+      // Same weighted average formula as the report card:
+      // sum(((ca + exam) / 2) * coefficient) / sum(coefficient)
+      const totals = new Map<string, { weighted: number; coef: number }>();
+      for (const row of marksRows || []) {
+        const ca = row.ca_score || 0;
+        const exam = row.exam_score || 0;
+        const average = (ca + exam) / 2;
+        const coef = row.courses?.coefficient || 1;
+        const current = totals.get(row.student_id) || { weighted: 0, coef: 0 };
+        current.weighted += average * coef;
+        current.coef += coef;
+        totals.set(row.student_id, current);
+      }
+
+      const roundedAverages = students.map((student) => {
+        const total = totals.get(student.id);
+        const average =
+          total && total.coef > 0 ? total.weighted / total.coef : 0;
+        return {
+          studentId: student.id,
+          average: Math.round(average * 100) / 100,
+        };
+      });
+
+      // Rank only inside the selected class (same year, department, level).
+      // Rank = 1 + number of classmates with a strictly higher average.
       const averagesData: {
         [key: string]: { average: number; position: number };
       } = {};
-
-      // Use edge functions to calculate averages and positions for all students
-      const promises = students.map(async (student) => {
-        try {
-          // Get student average
-          const { data: avgData, error: avgError } =
-            await supabase.functions.invoke("get-student-average", {
-              body: {
-                studentId: student.id,
-                termId: selectedTerm,
-                academicYearId: selectedAcademicYear,
-              },
-            });
-
-          if (avgError) {
-            console.error(
-              `Error getting average for student ${student.id}:`,
-              avgError
-            );
-            return { studentId: student.id, average: 0, position: 0 };
-          }
-
-          // Get student position
-          const { data: posData, error: posError } =
-            await supabase.functions.invoke("get-student-position", {
-              body: {
-                studentId: student.id,
-                termId: selectedTerm,
-                academicYearId: selectedAcademicYear,
-                departmentId: selectedDepartment,
-                levelId: selectedLevel,
-              },
-            });
-
-          if (posError) {
-            console.error(
-              `Error getting position for student ${student.id}:`,
-              posError
-            );
-            return {
-              studentId: student.id,
-              average: avgData?.average || 0,
-              position: 0,
-            };
-          }
-
-          return {
-            studentId: student.id,
-            average: avgData?.average || 0,
-            position: posData?.position || 0,
-          };
-        } catch (error) {
-          console.error(`Error processing student ${student.id}:`, error);
-          return { studentId: student.id, average: 0, position: 0 };
-        }
-      });
-
-      const results = await Promise.all(promises);
-
-      results.forEach((result) => {
-        averagesData[result.studentId] = {
-          average: result.average,
-          position: result.position,
+      roundedAverages.forEach((entry) => {
+        const higherCount = roundedAverages.filter(
+          (other) => other.average > entry.average + 1e-9
+        ).length;
+        averagesData[entry.studentId] = {
+          average: entry.average,
+          position: higherCount + 1,
         };
       });
 

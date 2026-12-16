@@ -627,8 +627,33 @@ const ReportCardTemplate: React.FC<ReportCardTemplateProps> = ({ data }) => {
               <span style={{fontWeight: "500"}}>Subj. Passed:</span>&nbsp;&nbsp;&nbsp;{data.num_passed}
             </div>
 
-            <div style={{ borderLeft: `${data.subjects?.length>20?1.5:2}px solid #000000dc`, padding: `${data.subjects?.length>20?0:3}px 6px`, gridColumn: "span 2"  }}>
-              <span style={{fontWeight: "500"}}>Class Master:</span>&nbsp;&nbsp;&nbsp;{data.class_master}
+            <div
+              style={{
+                borderLeft: `${data.subjects?.length>20?1.5:2}px solid #000000dc`,
+                padding: `${data.subjects?.length>20?0:3}px 6px`,
+                gridColumn: "span 2",
+                display: "flex",
+                alignItems: "center",
+                columnGap: "1em",
+                minWidth: 0,
+                overflow: "hidden",
+              }}
+            >
+              <span style={{ fontWeight: "500", whiteSpace: "nowrap", flexShrink: 0 }}>
+                Class Master:
+              </span>
+              <span
+                title={data.class_master}
+                style={{
+                  flex: 1,
+                  minWidth: 0,
+                  overflow: "hidden",
+                  textOverflow: "ellipsis",
+                  whiteSpace: "nowrap",
+                }}
+              >
+                {data.class_master}
+              </span>
             </div>
           </div>
 

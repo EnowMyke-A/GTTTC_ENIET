@@ -221,7 +221,9 @@ serve(async (req) => {
             .eq("term_id", termId)
             .eq("academic_year_id", academicYearId)
             .eq("course_id", mark.courses.id)
-            .eq("students.class_students.level_id", studentLevelId);
+            .eq("students.class_students.level_id", studentLevelId)
+            .eq("students.class_students.academic_year_id", academicYearId)
+            .eq("students.department_id", student.departments?.id);
 
           const allAverages = (subjectMarks || []).map(
             (m: any) => ((m.ca_score || 0) + (m.exam_score || 0))/2
@@ -399,7 +401,8 @@ serve(async (req) => {
         // Calculate class averages for statistics
         const classAverages: number[] = [];
         let classPassed = 0;
-        
+        let targetRawAverage: number | null = null;
+
         for (const classStudent of classStudents || []) {
           const { data: studentMarks } = await supabaseClient
             .from("marks")
@@ -419,6 +422,7 @@ serve(async (req) => {
             }
             
             const studentAvg = totalCoef > 0 ? totalWeighted / totalCoef : 0;
+            if (classStudent.id === studentId) targetRawAverage = studentAvg;
             classAverages.push(studentAvg);
             if (studentAvg >= 12) classPassed++;
           }
@@ -427,22 +431,23 @@ serve(async (req) => {
         const classAvg = classAverages.length ? classAverages.reduce((a, b) => a + b, 0) / classAverages.length : 0;
         const min = classAverages.length ? Math.min(...classAverages) : 0;
         const max = classAverages.length ? Math.max(...classAverages) : 0;
-        
-        // Find student's rank - sort averages in descending order and find position
-        const sortedAverages = [...classAverages].sort((a, b) => b - a);
-        const studentAverage = singleStudentCard.performance.term_average;
-        
-        // Find rank by counting how many students have higher averages
-        let studentRank = 1;
-        for (const avg of sortedAverages) {
-          if (avg > studentAverage) {
-            studentRank++;
-          } else {
-            break;
+
+        // Rank: 1 + number of classmates with a strictly higher average.
+        // Compare the same rounded values shown on the card, so ties share a rank.
+        const round2 = (value: number) => Math.round(value * 100) / 100;
+        const studentAverage = targetRawAverage !== null
+          ? round2(targetRawAverage)
+          : singleStudentCard.performance.term_average;
+
+        let higherCount = 0;
+        for (const avg of classAverages) {
+          if (round2(avg) > studentAverage + 1e-9) {
+            higherCount++;
           }
         }
-        
-        console.log(`Student average: ${studentAverage}, Class averages: ${JSON.stringify(sortedAverages)}, Calculated rank: ${studentRank}`);
+        const studentRank = higherCount + 1;
+
+        console.log(`Student average: ${studentAverage}, Class averages: ${JSON.stringify(classAverages)}, Calculated rank: ${studentRank}`);
 
         // Compute class-level annual averages for annual_num_passed
         let annualClassPassed = 0;
@@ -502,29 +507,45 @@ serve(async (req) => {
         }
       );
     } else {
-      // Bulk processing - calculate class statistics and rankings
+      // Bulk processing - calculate class statistics and rankings per class.
+      // A class = one department + one level + one academic year.
       reportCards.sort((a, b) => b.performance.term_average - a.performance.term_average);
-      
-      const averages = reportCards.map((c) => c.performance.term_average);
-      const classAvg = averages.length ? averages.reduce((a, b) => a + b, 0) / averages.length : 0;
-      const min = averages.length ? Math.min(...averages) : 0;
-      const max = averages.length ? Math.max(...averages) : 0;
-      const numPassed = averages.filter((a) => a >= 12).length;
 
-      // Compute class-level annual_num_passed (students with annual avg >= 12)
-      const annualNumPassedClass = reportCards.filter(
-        (c) => (c.class_profile.annual_average || 0) >= 12
-      ).length;
+      const classGroups = new Map<string, any[]>();
+      for (const card of reportCards) {
+        const key = `${card.department}||${card.level}`;
+        if (!classGroups.has(key)) classGroups.set(key, []);
+        classGroups.get(key)!.push(card);
+      }
 
-      // Update each report card with rankings and class profile
-      reportCards.forEach((card, i) => {
-        card.performance.class_postion = (i + 1).toString();
-        card.class_profile.class_average = Math.round(classAvg * 100) / 100;
-        card.class_profile.min_max = `${min.toFixed(2)} - ${max.toFixed(2)}`;
-        card.class_profile.num_enrolled = reportCards.length;
-        card.class_profile.num_passed = numPassed;
-        card.class_profile.annual_num_passed = annualNumPassedClass;
-      });
+      for (const group of classGroups.values()) {
+        const averages = group.map((c) => c.performance.term_average);
+        const classAvg = averages.length ? averages.reduce((a, b) => a + b, 0) / averages.length : 0;
+        const min = averages.length ? Math.min(...averages) : 0;
+        const max = averages.length ? Math.max(...averages) : 0;
+        const numPassed = averages.filter((a) => a >= 12).length;
+
+        // Compute class-level annual_num_passed (students with annual avg >= 12)
+        const annualNumPassedClass = group.filter(
+          (c) => (c.class_profile.annual_average || 0) >= 12
+        ).length;
+
+        // Update each report card with its class rank and class profile
+        for (const card of group) {
+          const cardAverage = card.performance.term_average;
+          const higherCount = averages.filter((a) => a > cardAverage + 1e-9).length;
+          card.performance.class_postion = (higherCount + 1).toString();
+          card.class_profile.class_average = Math.round(classAvg * 100) / 100;
+          card.class_profile.min_max = `${min.toFixed(2)} - ${max.toFixed(2)}`;
+          card.class_profile.num_enrolled = group.length;
+          card.class_profile.num_passed = numPassed;
+          card.class_profile.annual_num_passed = annualNumPassedClass;
+        }
+      }
+
+      const allAverages = reportCards.map((c) => c.performance.term_average);
+      const overallAvg = allAverages.length ? allAverages.reduce((a, b) => a + b, 0) / allAverages.length : 0;
+      const totalPassed = allAverages.filter((a) => a >= 12).length;
 
       console.log(`Generated ${reportCards.length} report cards successfully`);
 
@@ -535,9 +556,9 @@ serve(async (req) => {
           data: reportCards,
           summary: {
             total_students: reportCards.length,
-            class_average: Math.round(classAvg * 100) / 100,
-            students_passed: numPassed,
-            pass_rate: reportCards.length > 0 ? Math.round((numPassed / reportCards.length) * 100) : 0
+            class_average: Math.round(overallAvg * 100) / 100,
+            students_passed: totalPassed,
+            pass_rate: reportCards.length > 0 ? Math.round((totalPassed / reportCards.length) * 100) : 0
           }
         }),
         {

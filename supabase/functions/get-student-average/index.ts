@@ -75,12 +75,11 @@ serve(async (req) => {
       const examScore = mark.exam_score || 0;
       const subjectTotal = (caScore + examScore)/2;
       
-      if (caScore > 0 || examScore > 0) { // Only count subjects with some marks
-        const coefficient = mark.courses.coefficient;
-        totalScore += subjectTotal * coefficient;
-        totalCoeff += coefficient;
-        validMarks++;
-      }
+      // Count all mark rows, same as the report card calculation.
+      const coefficient = mark.courses.coefficient;
+      totalScore += subjectTotal * coefficient;
+      totalCoeff += coefficient;
+      validMarks++;
     }
 
     const average = totalCoeff > 0 ? totalScore / totalCoeff : 0;
